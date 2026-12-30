@@ -50,10 +50,20 @@
 
 - Windows 10 / 11 x64
 - 豆包桌面客户端（工作模式）；当前版本基于豆包 `2.41.16` 适配
+- 精简版额外需要 **.NET 8 Desktop Runtime**（`Microsoft.WindowsDesktop.App 8.x`）；完整版已内置运行时，无需安装
+
+### 版本选择
+
+| 版本 | 文件名 | 大小 | 说明 |
+| --- | --- | --- | --- |
+| 完整版（免装运行时） | `DoubaoUsageMonitor.exe` | 约 145 MB | 内置 .NET 8 运行时与 WPF/WinForms，下载即用 |
+| 精简版（依赖运行时） | `DoubaoUsageMonitor-lite.exe` | 约 0.3 MB | 体积小，但需要电脑已安装 .NET 8 Desktop Runtime |
+
+两个版本功能完全一样。检查电脑是否已安装运行时：在 PowerShell 中运行 `dotnet --list-runtimes`，输出中应包含 `Microsoft.WindowsDesktop.App 8.x`；若没有，可前往 [.NET 8 下载页](https://dotnet.microsoft.com/download/dotnet/8.0) 安装 **.NET Desktop Runtime 8**。
 
 ### 快速开始
 
-1. 前往 [Releases](https://github.com/shiyaoyiya/doubao-usage-monitor/releases/latest) 下载 `DoubaoUsageMonitor.exe`，放到一个固定目录（例如 `C:\Tools\DoubaoUsageMonitor\`）后双击运行。
+1. 前往 [Releases](https://github.com/shiyaoyiya/doubao-usage-monitor/releases/latest) 下载 `DoubaoUsageMonitor.exe`（完整版）或 `DoubaoUsageMonitor-lite.exe`（精简版），放到一个固定目录（例如 `C:\Tools\DoubaoUsageMonitor\`）后双击运行。
 2. 程序启动后常驻系统托盘（白色仪表盘图标），并尝试在豆包输入框底行显示用量胶囊。第一次运行可能需要等待几秒让豆包窗口就绪。
 3. **启用静默读取（推荐）**：
    - 右键托盘图标，勾选 **「自动保持静默（豆包正常打开时自动接管）」**。勾选后插件会自动带调试端口重启豆包一次（豆包窗口会短暂关闭并自动重新打开），之后切会话、发消息都保持静默读取。
@@ -124,6 +134,18 @@ dotnet publish DoubaoUsageMonitor.csproj `
 ```
 
 构建完成后输出 `publish\DoubaoUsageMonitor.exe`（约 145 MB，自包含 .NET 运行时）。
+
+如果只想构建依赖运行时的精简版（目标机器需安装 .NET 8 Desktop Runtime）：
+
+```powershell
+dotnet publish DoubaoUsageMonitor.csproj `
+  -c Release -r win-x64 `
+  -p:SelfContained=false `
+  -p:PublishSingleFile=true `
+  -o publish-lite
+```
+
+输出 `publish-lite\DoubaoUsageMonitor.exe`（约 0.3 MB）。
 
 ### 开发与调试参数
 

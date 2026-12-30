@@ -52,25 +52,55 @@ public sealed class MainController
     private WinForms.ToolStripMenuItem? _miAutoSilent;
     private WinForms.ToolStripMenuItem? _miAutoRef;
 
-    // auto silent takeover setting (persisted)
+    // persisted settings
     private volatile bool _autoSilent;
+    private volatile bool _soundEnabled = true;
     private volatile bool _autoTakeoverBlocked;
     private DateTime _lastAutoTakeoverAttempt = DateTime.MinValue;
     private static readonly string SettingsDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DoubaoUsageMonitor");
     private static readonly string SettingsPath = Path.Combine(SettingsDir, "settings.json");
-    private sealed class MonitorSettings { public bool AutoSilent { get; set; } }
+    private sealed class MonitorSettings
+    {
+        public bool AutoSilent { get; set; }
+        public bool SoundEnabled { get; set; } = true;
+    }
 
-    private static bool LoadAutoSilent()
+    private static MonitorSettings LoadSettings()
     {
         try
         {
-            if (!File.Exists(SettingsPath)) return false;
+            if (!File.Exists(SettingsPath)) return new MonitorSettings();
             var s = JsonSerializer.Deserialize<MonitorSettings>(File.ReadAllText(SettingsPath));
-            return s?.AutoSilent ?? false;
+            return s ?? new MonitorSettings();
         }
-        catch { return false; }
+        catch { return new MonitorSettings(); }
     }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsDir);
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new MonitorSettings
+            {
+                AutoSilent = _autoSilent,
+                SoundEnabled = _soundEnabled
+            }));
+        }
+        catch { }
+    }
+
+    // answer-completion sound (CDP turn state)
+    private WinForms.ToolStripMenuItem? _miSound;
+    private DateTime _lastTurnCheck = DateTime.MinValue;
+    private string _turnConv = "";
+    private string _turnMsgId = "";
+    private bool _turnGenerating;
+    private bool _turnAwaitSound;
+    private bool _turnFinishedSuccess;
+    private DateTime _turnFinishedAt = DateTime.MinValue;
+    private DateTime _lastSoundAt = DateTime.MinValue;
 
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValueName = "DoubaoUsageMonitor";
@@ -101,16 +131,6 @@ public sealed class MainController
             {
                 if (key.GetValue(RunValueName) != null) key.DeleteValue(RunValueName, false);
             }
-        }
-        catch { }
-    }
-
-    private static void SaveAutoSilent(bool v)
-    {
-        try
-        {
-            Directory.CreateDirectory(SettingsDir);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new MonitorSettings { AutoSilent = v }));
         }
         catch { }
     }
@@ -146,7 +166,9 @@ public sealed class MainController
     public void Start()
     {
         _debug = Array.IndexOf(Environment.GetCommandLineArgs(), "--debug") >= 0;
-        _autoSilent = LoadAutoSilent();
+        var settings = LoadSettings();
+        _autoSilent = settings.AutoSilent;
+        _soundEnabled = settings.SoundEnabled;
         _mutex = new Mutex(true, @"Local\DoubaoUsageMonitor_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
@@ -195,7 +217,7 @@ public sealed class MainController
         miAutoSilent.CheckedChanged += (_, _) =>
         {
             _autoSilent = miAutoSilent.Checked;
-            SaveAutoSilent(_autoSilent);
+            SaveSettings();
             Log("autoSilent setting=" + _autoSilent);
             if (_autoSilent)
             {
@@ -206,6 +228,16 @@ public sealed class MainController
         _miAutoSilent = miAutoSilent;
         var miStartup = new WinForms.ToolStripMenuItem("开机自启") { CheckOnClick = true, Checked = IsAutoStartEnabled() };
         miStartup.CheckedChanged += (_, _) => SetAutoStart(miStartup.Checked);
+        var miSound = new WinForms.ToolStripMenuItem("回答完成提示音") { CheckOnClick = true, Checked = _soundEnabled };
+        miSound.CheckedChanged += (_, _) =>
+        {
+            _soundEnabled = miSound.Checked;
+            SaveSettings();
+            Log("sound setting=" + _soundEnabled);
+        };
+        _miSound = miSound;
+        var miSoundTest = new WinForms.ToolStripMenuItem("试听提示音");
+        miSoundTest.Click += (_, _) => AnswerSound.Play();
         var miAuto = new WinForms.ToolStripMenuItem("自动读取（旧方式，会短暂弹出官方窗）") { CheckOnClick = true };
         miAuto.CheckedChanged += (_, _) =>
         {
@@ -218,6 +250,13 @@ public sealed class MainController
         miPause.CheckedChanged += (_, _) =>
         {
             _paused = miPause.Checked;
+            if (_paused)
+            {
+                _turnConv = "";
+                _turnMsgId = "";
+                _turnGenerating = false;
+                _turnAwaitSound = false;
+            }
             System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (_paused) { HidePill(); ClosePanel(); }
@@ -230,6 +269,8 @@ public sealed class MainController
         menu.Items.Add(miSilent);
         menu.Items.Add(miAutoSilent);
         menu.Items.Add(miStartup);
+        menu.Items.Add(miSound);
+        menu.Items.Add(miSoundTest);
         menu.Items.Add(miAuto);
         menu.Items.Add(miPause);
         menu.Items.Add(new WinForms.ToolStripSeparator());
@@ -278,6 +319,11 @@ public sealed class MainController
             _hwnd = IntPtr.Zero;
             _lastCdpCheck = DateTime.MinValue;
             _lastCdpRead = DateTime.MinValue;
+            _turnConv = "";
+            _turnMsgId = "";
+            _turnGenerating = false;
+            _turnAwaitSound = false;
+            _lastTurnCheck = DateTime.MinValue;
             _cdpFailStreak = 0;
             _cdpFailSince = DateTime.MinValue;
             _cdpMode = ok;
@@ -387,6 +433,15 @@ public sealed class MainController
             OnSessionMaybeChanged(title, force: false);
         }
 
+        // 回答完成提示音：通过 CDP 读取当前会话最后一条助手消息的生成状态（窗口最小化/后台也生效）
+        if (_cdpMode && _soundEnabled && !_restartingDoubao
+            && (DateTime.Now - _lastTurnCheck).TotalMilliseconds >= 650)
+        {
+            _lastTurnCheck = DateTime.Now;
+            try { await CheckAnswerSoundAsync(); }
+            catch (Exception ex) { Log("turn check EX: " + ex.Message); }
+        }
+
         if (!Native.IsWindowVisible(_hwnd) || Native.IsIconic(_hwnd))
         {
             return 200;
@@ -429,6 +484,7 @@ public sealed class MainController
             {
                 MarkCurrentStale();
                 if (_autoRefresh) _pendingRefresh = true;
+                if (_soundEnabled) TryPlayAnswerSound("uia-fallback");
                 Log("busy finished -> mark stale");
             }
         }
@@ -469,6 +525,66 @@ public sealed class MainController
             }
         }
         return busy ? 480 : (inputEmpty ? 320 : 500);
+    }
+
+    private void TryPlayAnswerSound(string source)
+    {
+        if (!_soundEnabled || _paused) return;
+        if ((DateTime.Now - _lastSoundAt).TotalSeconds < 1.2) return;
+        _lastSoundAt = DateTime.Now;
+        Log("answer sound played (" + source + ")");
+        AnswerSound.Play();
+    }
+
+    private async Task CheckAnswerSoundAsync()
+    {
+        var ts = await CdpReader.ReadTurnStateAsync("", _cts.Token);
+        if (!ts.Ok) return;
+
+        // 已经看到一次结束：再等一个轮询周期确认不是工具调用间的短暂停顿，然后再响
+        if (_turnAwaitSound)
+        {
+            bool resumed = ts.Conv == _turnConv && ts.Generating;
+            if (resumed)
+            {
+                _turnAwaitSound = false;
+                _turnGenerating = true;
+                _turnMsgId = ts.MessageId;
+                Log("answer resumed before sound: " + ts.MessageId);
+            }
+            else if ((DateTime.Now - _turnFinishedAt).TotalMilliseconds >= 500)
+            {
+                _turnAwaitSound = false;
+                if (_turnFinishedSuccess) TryPlayAnswerSound("cdp:" + _turnConv);
+                else Log("answer finished without sound");
+            }
+        }
+
+        if (ts.Conv != _turnConv)
+        {
+            _turnConv = ts.Conv;
+            _turnMsgId = ts.MessageId;
+            _turnGenerating = ts.HasAssistant && ts.Generating;
+            Log($"turn baseline conv={ts.Conv} msg={ts.MessageId} gen={_turnGenerating}");
+            return;
+        }
+
+        if (ts.Generating)
+        {
+            if (!_turnGenerating) Log("answer generating: " + ts.MessageId);
+            _turnGenerating = true;
+            _turnMsgId = ts.MessageId;
+            return;
+        }
+
+        if (_turnGenerating)
+        {
+            _turnGenerating = false;
+            _turnFinishedSuccess = ts.Success;
+            _turnFinishedAt = DateTime.Now;
+            _turnAwaitSound = true;
+            Log($"answer finished reason={ts.Reason} success={ts.Success} msg={ts.MessageId}");
+        }
     }
 
     private void OnSessionMaybeChanged(string newTitle, bool force)

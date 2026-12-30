@@ -13,6 +13,29 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        if (Array.IndexOf(e.Args, "--turn-test") >= 0)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Task.Run(async () =>
+            {
+                var r = await CdpReader.ReadTurnStateAsync("", default);
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "DoubaoUsageMonitor_turn.json"),
+                    System.Text.Json.JsonSerializer.Serialize(r, new System.Text.Json.JsonSerializerOptions { IncludeFields = true }));
+                Dispatcher.Invoke(() => Shutdown(0));
+            });
+            return;
+        }
+
+        if (Array.IndexOf(e.Args, "--sound-test") >= 0)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            AnswerSound.Play();
+            var st = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+            st.Tick += (_, _) => { st.Stop(); Shutdown(0); };
+            st.Start();
+            return;
+        }
+
         if (Array.IndexOf(e.Args, "--notify-test") >= 0)
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;

@@ -363,4 +363,206 @@ internal static class CdpReader
             return res;
         }
     }
+
+    private static string BuildTurnStateExpression(string conversationId)
+    {
+        string convLit = JsonSerializer.Serialize(conversationId ?? "");
+        return @"(() => {
+  try {
+    let conv = " + convLit + @";
+    if (!conv) {
+      const mm = location.href.match(/\/chat\/([A-Za-z0-9_\-]+)/);
+      if (mm) conv = mm[1];
+    }
+    if (!conv) return JSON.stringify({ ok: false, err: 'no-conv' });
+    function tryCapture(key) {
+      const g = self[key];
+      if (!g || typeof g.push !== 'function') return null;
+      try {
+        self.__doubaoCap = null;
+        g.push([['__doubao_usage_probe_' + Date.now()], {}, function (r) { self.__doubaoCap = r; }]);
+        const r = self.__doubaoCap;
+        if (r && r.m) { self.__doubaoUsageReq = r; return r; }
+      } catch (e) {}
+      return null;
+    }
+    let req = self.__doubaoUsageReq;
+    if (!req || !req.m) {
+      const names = ['chunk_@flow-web/desktop', 'webpackChunkflow_web_extension'];
+      for (const k of Object.keys(self)) if (/^chunk_|^webpackChunk/.test(k) && !names.includes(k)) names.push(k);
+      for (const name of names) { req = tryCapture(name); if (req) break; }
+    }
+    if (!req || !req.m) return JSON.stringify({ ok: false, err: 'no-require' });
+
+    let storeId = self.__doubaoStoreId;
+    if (!storeId || !req.m[storeId]) {
+      for (const id of Object.keys(req.m)) {
+        let s = '';
+        try { s = String(req.m[id]); } catch (e) { continue; }
+        if (s.includes('initMessageStore') && s.includes('useMessageStore') && s.includes('Object.defineProperties')) { storeId = id; break; }
+      }
+      self.__doubaoStoreId = storeId;
+    }
+    if (!storeId) return JSON.stringify({ ok: false, err: 'no-store-module' });
+
+    const mod = req(storeId);
+    const st = mod && mod.useMessageStore && typeof mod.useMessageStore.getState === 'function' ? mod.useMessageStore.getState() : null;
+    if (!st) return JSON.stringify({ ok: false, err: 'no-store-state' });
+
+    const linksMap = st.messageLinkMap || {};
+    const bare = conv.replace(/^conversation_/, '');
+    let links = null, id = '';
+    for (const v of [conv, bare, 'conversation_' + bare]) {
+      if (linksMap[v] && linksMap[v].length) { links = linksMap[v]; id = v; break; }
+    }
+    if (!links) return JSON.stringify({ ok: true, conv: conv, hasAssistant: false, messageId: '', generating: false, finished: false, success: false, reason: '' });
+
+    const lm = (st.localMessageMap || {})[id] || {};
+    const mm = (st.messageMap || {})[id] || {};
+    const getMsg = (l) => {
+      if (!l) return null;
+      if (typeof l === 'string') return lm[l] || mm[l] || null;
+      const mid = l.messageId !== undefined ? l.messageId : (l.message_id !== undefined ? l.message_id : l.id);
+      if (mid === undefined) return l;
+      if (l.isLocalMessage) return lm[mid] || null;
+      return mm[mid] || lm[mid] || null;
+    };
+
+    let target = null;
+    for (let i = links.length - 1; i >= 0; i--) {
+      const m = getMsg(links[i]);
+      if (!m) continue;
+      if (m.user_type !== 2) continue;
+      target = m;
+      break;
+    }
+    if (!target) return JSON.stringify({ ok: true, conv: id, hasAssistant: false, messageId: '', generating: false, finished: false, success: false, reason: '' });
+
+    const e = target.ext || {};
+    const msgId = String(target.message_id || target.local_message_id || target.unique_id || '');
+    const fin = e.is_finish;
+    const finalOk = target.final_status && target.final_status.message === 'Success';
+    const isFinish = fin === true || fin === 1 || fin === '1' || target.status === 1 || finalOk;
+    const generating = !isFinish || target.status === 4;
+    const reason = String(e.finish_reason_chat || '');
+    let success = false;
+    if (!generating) {
+      if (reason) success = /^succeed/i.test(reason) || reason === 'completion';
+      else success = target.status === 1 || isFinish;
+      if (/stop|cancel|abort|interrupt/i.test(reason)) success = false;
+    }
+    return JSON.stringify({
+      ok: true, conv: id, hasAssistant: true, messageId: msgId,
+      generating: generating, finished: isFinish, success: success,
+      reason: reason, status: target.status === undefined ? null : target.status,
+      isFinish: fin === undefined ? null : fin
+    });
+  } catch (e) {
+    return JSON.stringify({ ok: false, err: String(e && e.message || e) });
+  }
+})()";
+    }
+
+    public static async Task<TurnStateResult> ReadTurnStateAsync(string conversationId, CancellationToken ct = default)
+    {
+        var res = new TurnStateResult();
+        try
+        {
+            var targets = await ListTargetsAsync(ct);
+            var target = SelectTarget(targets);
+            if (target == null) { res.Log = "no-cdp-page-target"; return res; }
+
+            string convId = (conversationId ?? "").Trim();
+            if (convId.StartsWith("conversation_", StringComparison.OrdinalIgnoreCase))
+                convId = convId.Substring("conversation_".Length);
+            if (convId.Length == 0)
+            {
+                var m = Regex.Match(target.Url, @"/chat/([A-Za-z0-9_\-]+)");
+                if (m.Success) convId = m.Groups[1].Value;
+            }
+
+            using var ws = new ClientWebSocket();
+            ws.Options.KeepAliveInterval = TimeSpan.Zero;
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
+            await ws.ConnectAsync(new Uri(target.WsUrl), cts.Token);
+
+            string expr = BuildTurnStateExpression(convId);
+            string payload = JsonSerializer.Serialize(new
+            {
+                id = 1,
+                method = "Runtime.evaluate",
+                @params = new { expression = expr, returnByValue = true, awaitPromise = true, userGesture = false }
+            });
+            byte[] sendBuf = Encoding.UTF8.GetBytes(payload);
+            await ws.SendAsync(new ArraySegment<byte>(sendBuf), WebSocketMessageType.Text, true, cts.Token);
+
+            var ms = new System.IO.MemoryStream();
+            byte[] recv = new byte[16384];
+            string? reply = null;
+            while (!cts.Token.IsCancellationRequested && ws.State == WebSocketState.Open)
+            {
+                ms.SetLength(0);
+                WebSocketReceiveResult rr;
+                do
+                {
+                    rr = await ws.ReceiveAsync(new ArraySegment<byte>(recv), cts.Token);
+                    if (rr.MessageType == WebSocketMessageType.Close) break;
+                    ms.Write(recv, 0, rr.Count);
+                } while (!rr.EndOfMessage);
+                if (rr.MessageType == WebSocketMessageType.Close) break;
+                string text = Encoding.UTF8.GetString(ms.ToArray());
+                using var doc = JsonDocument.Parse(text);
+                if (doc.RootElement.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number && idEl.GetInt32() == 1)
+                {
+                    reply = text;
+                    break;
+                }
+            }
+            try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None); } catch { }
+            if (reply == null) { res.Log = "cdp-timeout"; return res; }
+
+            using (var doc = JsonDocument.Parse(reply))
+            {
+                var root = doc.RootElement;
+                if (root.TryGetProperty("error", out var errEl))
+                {
+                    res.Log = "cdp-error:" + errEl.ToString();
+                    return res;
+                }
+                if (!root.TryGetProperty("result", out var resultEl) || !resultEl.TryGetProperty("result", out var inner) || !inner.TryGetProperty("value", out var valEl) || valEl.ValueKind != JsonValueKind.String)
+                {
+                    res.Log = "cdp-bad-response";
+                    return res;
+                }
+                string outer = valEl.GetString() ?? "";
+                using var outerDoc = JsonDocument.Parse(outer);
+                var or = outerDoc.RootElement;
+                bool ok = or.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                if (!ok)
+                {
+                    string e = or.TryGetProperty("err", out var eEl) ? eEl.ToString() : "unknown";
+                    res.Log = "turn-js-fail:" + e;
+                    return res;
+                }
+                bool GetBool(string name) => or.TryGetProperty(name, out var el) && (el.ValueKind == JsonValueKind.True || (el.ValueKind == JsonValueKind.String && el.GetString() == "1") || (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int n) && n != 0));
+                string GetStr(string name) => or.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? (el.GetString() ?? "") : (or.TryGetProperty(name, out el) && el.ValueKind != JsonValueKind.Null ? el.ToString() : "");
+                res.Ok = true;
+                res.Conv = GetStr("conv");
+                res.HasAssistant = GetBool("hasAssistant");
+                res.MessageId = GetStr("messageId");
+                res.Generating = GetBool("generating");
+                res.Finished = GetBool("finished");
+                res.Success = GetBool("success");
+                res.Reason = GetStr("reason");
+                res.Log = "turn-ok";
+                return res;
+            }
+        }
+        catch (Exception ex)
+        {
+            res.Log = "turn-ex:" + ex.Message;
+            return res;
+        }
+    }
 }

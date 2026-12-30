@@ -38,3 +38,16 @@ public sealed class CollectResult
     public string Log = "";
     public bool Ok => Data != null;
 }
+
+public sealed class TurnStateResult
+{
+    public bool Ok;
+    public string Conv = "";
+    public bool HasAssistant;
+    public string MessageId = "";
+    public bool Generating;
+    public bool Finished;
+    public bool Success;
+    public string Reason = "";
+    public string Log = "";
+}

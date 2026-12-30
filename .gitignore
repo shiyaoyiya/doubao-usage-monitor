@@ -1,0 +1,15 @@
+# build output
+bin/
+obj/
+publish/
+publish_*/
+publish-*/
+*.user
+*.suo
+.vs/
+*.pdb
+*.log
+
+# local scratch
+*.tmp
+*.bak

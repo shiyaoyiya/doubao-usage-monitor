@@ -1,0 +1,109 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System.Windows;
+
+namespace DoubaoUsageMonitor;
+
+public partial class App : System.Windows.Application
+{
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        if (Array.IndexOf(e.Args, "--notify-test") >= 0)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            ToastWindow.ShowNotification("已自动重启豆包并启用静默读取", true);
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4300) };
+            t.Tick += (_, _) => { t.Stop(); Shutdown(0); };
+            t.Start();
+            return;
+        }
+
+        if (Array.IndexOf(e.Args, "--cdp-test") >= 0 || Array.IndexOf(e.Args, "--restart-doubao-debug") >= 0)
+        {
+            bool restart = Array.IndexOf(e.Args, "--restart-doubao-debug") >= 0;
+            string outPath = Path.Combine(Path.GetTempPath(), restart ? "doubao_silent_restart.txt" : "doubao_cdp_test.txt");
+            for (int i = 0; i < e.Args.Length - 1; i++)
+                if (e.Args[i] == "--out") outPath = e.Args[i + 1];
+
+            Task.Run(() =>
+            {
+                var sb = new StringBuilder();
+                try
+                {
+                    if (restart)
+                    {
+                        sb.AppendLine("=== restart ===");
+                        bool rok = SilentLauncher.RestartDoubaoWithDebugPort(out string rlog);
+                        sb.AppendLine("restart ok=" + rok);
+                        sb.AppendLine(rlog);
+                        sb.AppendLine("=== probe ===");
+                        sb.AppendLine(SilentLauncher.RunProbe(outPath + ".probe.txt", 15000));
+                        File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
+                    }
+                    else
+                    {
+                        File.WriteAllText(outPath, SilentLauncher.RunProbe(outPath, 12000), Encoding.UTF8);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    try { File.WriteAllText(outPath, sb + "\r\nEX: " + ex, Encoding.UTF8); } catch { }
+                }
+                Dispatcher.Invoke(() => Shutdown(0));
+            });
+            return;
+        }
+
+        if (Array.IndexOf(e.Args, "--selftest") >= 0 || Array.IndexOf(e.Args, "--anchoronly") >= 0)
+        {
+            bool anchorOnly = Array.IndexOf(e.Args, "--anchoronly") >= 0;
+            string outPath = Path.Combine(Path.GetTempPath(), "dubao_monitor_selftest.json");
+            for (int i = 0; i < e.Args.Length - 1; i++)
+                if (e.Args[i] == "--out") outPath = e.Args[i + 1];
+
+            Task.Run(() =>
+            {
+                var sb = new StringBuilder();
+                try
+                {
+                    var hwnd = DoubaoFinder.FindMainWindow(out uint pid);
+                    sb.AppendLine($"hwnd={hwnd} pid={pid} title={DoubaoFinder.GetTitle(hwnd)} fgOurs={DoubaoFinder.IsForegroundOrOurs(hwnd)} fg={Native.GetForegroundWindow()}");
+                    bool anchorOk = UiaReader.TryGetAnchor(hwnd, out var a);
+                    sb.AppendLine($"anchor={anchorOk} gap={a.GapLeft}..{a.GapRight} rowTop={a.RowTop} rowH={a.RowHeight} inputTop={a.InputTop} inputRight={a.InputRight}");
+                    sb.AppendLine($"inputEmpty={UiaReader.InputIsEmpty(hwnd)} busy={UiaReader.IsBusy(hwnd)} menuOpen={UiaReader.HasOpenMenu(hwnd)} idleMs={Native.IdleMilliseconds()}");
+                    if (!anchorOnly)
+                    {
+                        var t0 = DateTime.Now;
+                        var r = UiaReader.Collect(hwnd, pid);
+                        sb.AppendLine($"collect={(r.Ok ? "OK" : "FAIL")} log={r.Log} tookMs={(int)(DateTime.Now - t0).TotalMilliseconds}");
+                        if (r.Data != null)
+                            sb.AppendLine(JsonSerializer.Serialize(r.Data, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+                        sb.AppendLine("tokens: " + string.Join(" | ", r.Tokens));
+                        sb.AppendLine($"after: menuOpen={UiaReader.HasOpenMenu(hwnd)} inputEmpty={UiaReader.InputIsEmpty(hwnd)}");
+                    }
+                }
+                catch (Exception ex) { sb.AppendLine("EX: " + ex); }
+                File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
+                Dispatcher.Invoke(() => Shutdown(0));
+            });
+            return;
+        }
+
+        // normal startup handled by controller (added below)
+        try
+        {
+            var controller = new MainController();
+            controller.Start();
+        }
+        catch (Exception ex)
+        {
+            File.WriteAllText(Path.Combine(Path.GetTempPath(), "dubao_monitor_fatal.txt"), ex.ToString());
+            Shutdown(1);
+        }
+    }
+}

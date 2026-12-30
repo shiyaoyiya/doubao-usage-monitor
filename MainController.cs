@@ -169,6 +169,7 @@ public sealed class MainController
         var settings = LoadSettings();
         _autoSilent = settings.AutoSilent;
         _soundEnabled = settings.SoundEnabled;
+        if (_soundEnabled) AnswerSound.Preload();
         _mutex = new Mutex(true, @"Local\DoubaoUsageMonitor_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
@@ -186,6 +187,35 @@ public sealed class MainController
         _uiTimer.Start();
 
         Task.Run(() => BackgroundLoop());
+        Task.Run(() => AnswerSoundLoop());
+    }
+
+    private async Task AnswerSoundLoop()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            int delay = 120;
+            try
+            {
+                if (_paused || !_soundEnabled || !_cdpMode || _restartingDoubao || _hwnd == IntPtr.Zero)
+                {
+                    delay = 250;
+                }
+                else
+                {
+                    long t0 = Environment.TickCount64;
+                    await CheckAnswerSoundAsync();
+                    int cost = (int)(Environment.TickCount64 - t0);
+                    delay = Math.Max(40, 110 - cost);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("turn check EX: " + ex.Message);
+                delay = 300;
+            }
+            try { await Task.Delay(delay, _cts.Token); } catch { break; }
+        }
     }
 
     private void CreateWindowsAndTray()
@@ -232,6 +262,7 @@ public sealed class MainController
         miSound.CheckedChanged += (_, _) =>
         {
             _soundEnabled = miSound.Checked;
+            if (_soundEnabled) AnswerSound.Preload();
             SaveSettings();
             Log("sound setting=" + _soundEnabled);
         };
@@ -433,15 +464,7 @@ public sealed class MainController
             OnSessionMaybeChanged(title, force: false);
         }
 
-        // 回答完成提示音：通过 CDP 读取当前会话最后一条助手消息的生成状态（窗口最小化/后台也生效）
-        if (_cdpMode && _soundEnabled && !_restartingDoubao
-            && (DateTime.Now - _lastTurnCheck).TotalMilliseconds >= 650)
-        {
-            _lastTurnCheck = DateTime.Now;
-            try { await CheckAnswerSoundAsync(); }
-            catch (Exception ex) { Log("turn check EX: " + ex.Message); }
-        }
-
+        // 回答完成提示音由独立的高频循环检测（见 AnswerSoundLoop），不受窗口跟随轮询间隔影响
         if (!Native.IsWindowVisible(_hwnd) || Native.IsIconic(_hwnd))
         {
             return 200;
@@ -552,7 +575,7 @@ public sealed class MainController
                 _turnMsgId = ts.MessageId;
                 Log("answer resumed before sound: " + ts.MessageId);
             }
-            else if ((DateTime.Now - _turnFinishedAt).TotalMilliseconds >= 500)
+            else if ((DateTime.Now - _turnFinishedAt).TotalMilliseconds >= 90)
             {
                 _turnAwaitSound = false;
                 if (_turnFinishedSuccess) TryPlayAnswerSound("cdp:" + _turnConv);

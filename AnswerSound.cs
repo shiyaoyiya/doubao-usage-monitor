@@ -13,22 +13,38 @@ internal static class AnswerSound
     private static readonly object Gate = new();
     private static SoundPlayer? _player;
 
+    public static void Preload()
+    {
+        try
+        {
+            lock (Gate)
+            {
+                EnsureLoaded();
+            }
+        }
+        catch { }
+    }
+
     public static void Play()
     {
         try
         {
             lock (Gate)
             {
-                if (_player == null)
-                {
-                    _player = new SoundPlayer(new MemoryStream(BuildWav()));
-                    _player.Load();
-                }
-                _player.Stop();
-                _player.Play();
+                EnsureLoaded();
+                _player!.Play();
             }
         }
         catch { }
+    }
+
+    private static void EnsureLoaded()
+    {
+        if (_player == null)
+        {
+            _player = new SoundPlayer(new MemoryStream(BuildWav()));
+            _player.Load();
+        }
     }
 
     private static byte[] BuildWav()

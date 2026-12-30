@@ -100,6 +100,8 @@ public sealed class MainController
     private bool _turnAwaitSound;
     private bool _turnFinishedSuccess;
     private DateTime _turnFinishedAt = DateTime.MinValue;
+    private bool _domEnded;
+    private DateTime _domEndedAt = DateTime.MinValue;
     private DateTime _lastSoundAt = DateTime.MinValue;
 
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -206,7 +208,7 @@ public sealed class MainController
                     long t0 = Environment.TickCount64;
                     await CheckAnswerSoundAsync();
                     int cost = (int)(Environment.TickCount64 - t0);
-                    delay = Math.Max(40, 110 - cost);
+                    delay = Math.Max(25, 70 - cost);
                 }
             }
             catch (Exception ex)
@@ -564,49 +566,66 @@ public sealed class MainController
         var ts = await CdpReader.ReadTurnStateAsync("", _cts.Token);
         if (!ts.Ok) return;
 
-        // 已经看到一次结束：再等一个轮询周期确认不是工具调用间的短暂停顿，然后再响
-        if (_turnAwaitSound)
-        {
-            bool resumed = ts.Conv == _turnConv && ts.Generating;
-            if (resumed)
-            {
-                _turnAwaitSound = false;
-                _turnGenerating = true;
-                _turnMsgId = ts.MessageId;
-                Log("answer resumed before sound: " + ts.MessageId);
-            }
-            else if ((DateTime.Now - _turnFinishedAt).TotalMilliseconds >= 90)
-            {
-                _turnAwaitSound = false;
-                if (_turnFinishedSuccess) TryPlayAnswerSound("cdp:" + _turnConv);
-                else Log("answer finished without sound");
-            }
-        }
-
         if (ts.Conv != _turnConv)
         {
             _turnConv = ts.Conv;
             _turnMsgId = ts.MessageId;
-            _turnGenerating = ts.HasAssistant && ts.Generating;
-            Log($"turn baseline conv={ts.Conv} msg={ts.MessageId} gen={_turnGenerating}");
+            _turnGenerating = ts.HasAssistant && (ts.Generating || ts.DomBusy);
+            _domEnded = false;
+            Log($"turn baseline conv={ts.Conv} msg={ts.MessageId} gen={_turnGenerating} dom={ts.DomBusy}");
             return;
         }
 
-        if (ts.Generating)
+        // 输入框「停止生成」按钮在回答结束时最先消失（和官方完成状态同步），作为快速信号；
+        // 但消息 store 的最终状态可能稍晚才写入，所以 DOM 结束后最多再等一小段让 store 落定。
+        if (ts.DomBusy)
         {
-            if (!_turnGenerating) Log("answer generating: " + ts.MessageId);
+            if (!_turnGenerating) Log($"answer generating: msg={ts.MessageId} dom={ts.DomBusy} store={ts.Generating}");
             _turnGenerating = true;
             _turnMsgId = ts.MessageId;
+            _domEnded = false;
             return;
         }
 
-        if (_turnGenerating)
+        if (!_turnGenerating) return;
+
+        if (ts.StopRecent)
         {
             _turnGenerating = false;
-            _turnFinishedSuccess = ts.Success;
-            _turnFinishedAt = DateTime.Now;
-            _turnAwaitSound = true;
-            Log($"answer finished reason={ts.Reason} success={ts.Success} msg={ts.MessageId}");
+            _domEnded = false;
+            Log("answer stopped by user -> no sound");
+            return;
+        }
+
+        if (!ts.Generating)
+        {
+            _turnGenerating = false;
+            _domEnded = false;
+            if (ts.Success)
+            {
+                Log($"answer finished reason={ts.Reason} success={ts.Success} msg={ts.MessageId}");
+                TryPlayAnswerSound("cdp:" + _turnConv);
+            }
+            else
+            {
+                Log($"answer finished without sound reason={ts.Reason} success={ts.Success} msg={ts.MessageId}");
+            }
+            return;
+        }
+
+        // DOM 已结束但 store 仍显示生成中：短等待 store 落定；超时则以 DOM 结束为准立即响铃
+        if (!_domEnded)
+        {
+            _domEnded = true;
+            _domEndedAt = DateTime.Now;
+            Log("dom ended, waiting store settle");
+        }
+        else if ((DateTime.Now - _domEndedAt).TotalMilliseconds >= 120)
+        {
+            _turnGenerating = false;
+            _domEnded = false;
+            Log("answer finished (dom-only)");
+            TryPlayAnswerSound("cdp-dom:" + _turnConv);
         }
     }
 

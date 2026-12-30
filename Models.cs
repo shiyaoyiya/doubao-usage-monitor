@@ -46,6 +46,8 @@ public sealed class TurnStateResult
     public bool HasAssistant;
     public string MessageId = "";
     public bool Generating;
+    public bool DomBusy;
+    public bool StopRecent;
     public bool Finished;
     public bool Success;
     public string Reason = "";

@@ -375,6 +375,20 @@ internal static class CdpReader
       if (mm) conv = mm[1];
     }
     if (!conv) return JSON.stringify({ ok: false, err: 'no-conv' });
+    if (!window.__dumBreakHook) {
+      window.__dumBreakHook = true;
+      window.__dumStopAt = 0;
+      const markStop = (e) => {
+        const el = e && e.target && e.target.closest ? e.target.closest('[data-testid=""chat_input_local_break_button""]') : null;
+        if (el) window.__dumStopAt = Date.now();
+      };
+      document.addEventListener('pointerdown', markStop, true);
+      document.addEventListener('click', markStop, true);
+    }
+    const stopRecent = !!(window.__dumStopAt && (Date.now() - window.__dumStopAt < 1500));
+    const breakBtn = document.querySelector('[data-testid=""chat_input_local_break_button""]');
+    const br = breakBtn ? breakBtn.getBoundingClientRect() : null;
+    const domBusy = !!(br && br.width > 0 && br.height > 0);
     function tryCapture(key) {
       const g = self[key];
       if (!g || typeof g.push !== 'function') return null;
@@ -415,7 +429,7 @@ internal static class CdpReader
     for (const v of [conv, bare, 'conversation_' + bare]) {
       if (linksMap[v] && linksMap[v].length) { links = linksMap[v]; id = v; break; }
     }
-    if (!links) return JSON.stringify({ ok: true, conv: conv, hasAssistant: false, messageId: '', generating: false, finished: false, success: false, reason: '' });
+    if (!links) return JSON.stringify({ ok: true, conv: conv, hasAssistant: false, messageId: '', generating: false, domBusy: domBusy, stopRecent: stopRecent, finished: false, success: false, reason: '' });
 
     const lm = (st.localMessageMap || {})[id] || {};
     const mm = (st.messageMap || {})[id] || {};
@@ -436,7 +450,7 @@ internal static class CdpReader
       target = m;
       break;
     }
-    if (!target) return JSON.stringify({ ok: true, conv: id, hasAssistant: false, messageId: '', generating: false, finished: false, success: false, reason: '' });
+    if (!target) return JSON.stringify({ ok: true, conv: id, hasAssistant: false, messageId: '', generating: false, domBusy: domBusy, stopRecent: stopRecent, finished: false, success: false, reason: '' });
 
     const e = target.ext || {};
     const msgId = String(target.message_id || target.local_message_id || target.unique_id || '');
@@ -453,7 +467,7 @@ internal static class CdpReader
     }
     return JSON.stringify({
       ok: true, conv: id, hasAssistant: true, messageId: msgId,
-      generating: generating, finished: isFinish, success: success,
+      generating: generating, domBusy: domBusy, stopRecent: stopRecent, finished: isFinish, success: success,
       reason: reason, status: target.status === undefined ? null : target.status,
       isFinish: fin === undefined ? null : fin
     });
@@ -552,6 +566,8 @@ internal static class CdpReader
                 res.HasAssistant = GetBool("hasAssistant");
                 res.MessageId = GetStr("messageId");
                 res.Generating = GetBool("generating");
+                res.DomBusy = GetBool("domBusy");
+                res.StopRecent = GetBool("stopRecent");
                 res.Finished = GetBool("finished");
                 res.Success = GetBool("success");
                 res.Reason = GetStr("reason");

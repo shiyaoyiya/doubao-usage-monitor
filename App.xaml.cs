@@ -13,6 +13,25 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        if (Array.IndexOf(e.Args, "--turn-bench") >= 0)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Task.Run(async () =>
+            {
+                var lines = new List<string>();
+                for (int i = 0; i < 12; i++)
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var r = await CdpReader.ReadTurnStateAsync("", default);
+                    sw.Stop();
+                    lines.Add($"{i}: {sw.ElapsedMilliseconds}ms ok={r.Ok} gen={r.Generating} msg={r.MessageId}");
+                }
+                File.WriteAllLines(Path.Combine(Path.GetTempPath(), "DoubaoUsageMonitor_bench.txt"), lines);
+                Dispatcher.Invoke(() => Shutdown(0));
+            });
+            return;
+        }
+
         if (Array.IndexOf(e.Args, "--turn-test") >= 0)
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;

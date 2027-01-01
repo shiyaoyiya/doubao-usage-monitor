@@ -118,6 +118,8 @@ public partial class App : System.Windows.Application
                     bool anchorOk = UiaReader.TryGetAnchor(hwnd, out var a);
                     sb.AppendLine($"anchor={anchorOk} gap={a.GapLeft}..{a.GapRight} rowTop={a.RowTop} rowH={a.RowHeight} inputTop={a.InputTop} inputRight={a.InputRight}");
                     sb.AppendLine($"inputEmpty={UiaReader.InputIsEmpty(hwnd)} busy={UiaReader.IsBusy(hwnd)} menuOpen={UiaReader.HasOpenMenu(hwnd)} idleMs={Native.IdleMilliseconds()}");
+                    sb.AppendLine("--- ui dump ---");
+                    sb.AppendLine(UiaReader.DumpInputButtons(hwnd));
                     if (!anchorOnly)
                     {
                         var t0 = DateTime.Now;

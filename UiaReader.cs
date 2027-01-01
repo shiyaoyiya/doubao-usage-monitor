@@ -42,32 +42,55 @@ internal static class UiaReader
 
             var buttons = container.FindAll(TreeScope.Descendants,
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-            AutomationElement? plugin = null;
             var rows = new List<(AutomationElement El, Rect R, string Name)>();
             foreach (AutomationElement b in buttons)
             {
-                string name = b.Current.Name ?? "";
+                string name = (b.Current.Name ?? "").Trim();
                 var r = SafeRect(b);
                 if (r.IsEmpty) continue;
-                if (name == "插件") plugin = b;
+                if (b.Current.IsOffscreen) continue;
                 rows.Add((b, r, name));
             }
-            if (plugin == null) return false; // not a work-mode session
-            var pr = SafeRect(plugin);
-            if (pr.IsEmpty) return false;
+            // 新版工作模式底栏：工作 / 本地运行 / 豆包插件(或当前项目名) / 技能·插件 / 全部允许 / 模型名
+            // 旧版底栏：插件 / 模型名。首页新任务页的模型按钮不在这一行，自然匹配失败。
+            var controlNames = new HashSet<string> { "工作", "本地运行", "豆包插件", "插件", "技能·插件", "全部允许" };
+            var workMarkers = rows.Where(x => x.Name == "工作" || x.Name == "本地运行" || x.Name == "豆包插件" || x.Name == "插件").ToList();
+            if (workMarkers.Count == 0) return false;
 
-            double centerY = pr.Top + pr.Height / 2.0;
-            Rect? modelRect = null;
-            foreach (var (el, r, name) in rows)
+            bool matched = false;
+            (AutomationElement El, Rect R, string Name) model = default;
+            Rect leftAnchor = Rect.Empty;
+            foreach (var marker in workMarkers)
             {
-                if (ReferenceEquals(el, plugin)) continue;
-                if (r.Width < 80 || r.Width > 600) continue;
-                double cy = r.Top + r.Height / 2.0;
-                if (Math.Abs(cy - centerY) > 14) continue;
-                if (r.Left < pr.Right + 12) continue;
-                if (modelRect == null || r.Left < modelRect.Value.Left) modelRect = r;
+                double centerY = marker.R.Top + marker.R.Height / 2.0;
+                // 模型按钮是同一行最右侧的宽按钮；如果最右宽按钮本身就是控制按钮（如首页只有「全部允许」），说明这一行没有模型按钮
+                var sameRowWide = rows.Where(x =>
+                {
+                    double cy = x.R.Top + x.R.Height / 2.0;
+                    return Math.Abs(cy - centerY) <= 14 && x.R.Width >= 80 && x.R.Width <= 600
+                           && x.R.Left > marker.R.Right + 12;
+                }).ToList();
+                if (sameRowWide.Count == 0) continue;
+                var candidate = sameRowWide.OrderByDescending(x => x.R.Left).First();
+                if (controlNames.Contains(candidate.Name)) continue;
+
+                Rect? la = null;
+                foreach (var (el, r, name) in rows)
+                {
+                    if (ReferenceEquals(el, candidate.El)) continue;
+                    if (r.Right > candidate.R.Left - 8) continue;
+                    double cy = r.Top + r.Height / 2.0;
+                    if (Math.Abs(cy - centerY) > 14) continue;
+                    if (r.Width < 20 || r.Height < 12) continue;
+                    if (la == null || r.Right > la.Value.Right) la = r;
+                }
+                if (la == null) continue;
+                model = candidate;
+                leftAnchor = la.Value;
+                matched = true;
+                break;
             }
-            if (modelRect == null) return false;
+            if (!matched) return false;
 
             if (!Native.GetWindowRect(hwnd, out var wr)) return false;
             info.WinLeft = wr.Left;
@@ -75,10 +98,10 @@ internal static class UiaReader
             info.WinRight = wr.Right;
             info.WinBottom = wr.Bottom;
 
-            info.GapLeft = (int)Math.Round(pr.Right) - wr.Left;
-            info.GapRight = (int)Math.Round(modelRect.Value.Left) - wr.Left;
-            info.RowTop = (int)Math.Round(pr.Top) - wr.Top;
-            info.RowHeight = (int)Math.Round(pr.Height);
+            info.GapLeft = (int)Math.Round(leftAnchor.Right) - wr.Left;
+            info.GapRight = (int)Math.Round(model.R.Left) - wr.Left;
+            info.RowTop = (int)Math.Round(model.R.Top) - wr.Top;
+            info.RowHeight = (int)Math.Round(model.R.Height);
             info.InputTop = (int)Math.Round(cr.Top) - wr.Top;
             info.InputLeft = (int)Math.Round(cr.Left) - wr.Left;
             info.InputRight = (int)Math.Round(cr.Right) - wr.Left;
@@ -89,6 +112,27 @@ internal static class UiaReader
         {
             return false;
         }
+    }
+
+    public static string DumpInputButtons(IntPtr hwnd)
+    {
+        var sb = new System.Text.StringBuilder();
+        try
+        {
+            var container = FindInputContainer(hwnd);
+            sb.AppendLine("container=" + (container == null ? "null" : SafeRect(container).ToString()));
+            var scope = container ?? AutomationElement.FromHandle(hwnd);
+            var buttons = scope.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            foreach (AutomationElement b in buttons)
+            {
+                var r = SafeRect(b);
+                if (r.IsEmpty) continue;
+                sb.AppendLine($"btn name=[{b.Current.Name}] aid=[{b.Current.AutomationId}] class=[{b.Current.ClassName}] rect={r.Left:0},{r.Top:0},{r.Width:0}x{r.Height:0} off={b.Current.IsOffscreen}");
+            }
+        }
+        catch (Exception ex) { sb.AppendLine("dump EX: " + ex.Message); }
+        return sb.ToString();
     }
 
     public static bool InputIsEmpty(IntPtr hwnd)
